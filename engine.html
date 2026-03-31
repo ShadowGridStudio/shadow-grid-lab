@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Sharara Build Lab v1.0</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #111; font-family: 'Segoe UI', sans-serif; }
+        #ui { position: absolute; top: 10px; left: 10px; z-index: 1000; background: rgba(255, 255, 255, 0.98); padding: 15px; border-radius: 12px; width: 300px; max-height: 95vh; overflow-y: auto; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+        .logo-container { width: 100%; margin-bottom: 10px; text-align: center; border-bottom: 2px solid #f39c12; padding-bottom: 10px; }
+        .logo-container img { max-width: 180px; }
+        .mode-container { display: flex; gap: 8px; margin-bottom: 15px; }
+        .btn-main { flex: 1; padding: 10px; cursor: pointer; border: none; border-radius: 8px; font-weight: bold; background: #eee; }
+        .btn-main.active { background: #f39c12; color: white; }
+        .btn-view.active { background: #3498db; }
+        .tool-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; background: #f4f4f4; padding: 10px; border-radius: 10px; }
+        .btn-tool { padding: 8px; cursor: pointer; border: 1px solid #ccc; border-radius: 5px; background: white; font-size: 11px; font-weight: bold; }
+        .btn-tool.active { background: #2c3e50; color: white; }
+        .palette-label { font-size: 11px; font-weight: bold; margin: 15px 0 8px; color: #555; text-transform: uppercase; letter-spacing: 0.5px; border-bottom: 1px solid #ddd; padding-bottom: 3px;}
+        .palette { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+        .mat { height: 45px; cursor: pointer; border-radius: 6px; border: 2px solid #ddd; background-size: cover; background-position: center; }
+        .mat.active { border-color: #f39c12; transform: scale(1.05); }
+    </style>
+</head>
+<body oncontextmenu="return false;">
+
+<div id="ui">
+    <div class="logo-container"><img src="logo.png"></div>
+    <div class="mode-container">
+        <button id="vBtn" class="btn-main btn-view active" onclick="setM('view')">MOVE</button>
+        <button id="bBtn" class="btn-main" onclick="setM('build')">BUILD</button>
+    </div>
+    <div id="tools" style="display:none;">
+        <div class="tool-grid">
+            <button id="tWall" class="btn-tool active" onclick="setT('wall')">WALL</button>
+            <button id="tFloor" class="btn-tool" onclick="setT('floor')">FLOOR / ROOF</button>
+            <button id="eWall" class="btn-tool" onclick="setT('eraseWall')" style="color:#c0392b">ERASE WALL</button>
+            <button id="eFloor" class="btn-tool" onclick="setT('eraseFloor')" style="color:#c0392b">ERASE FLOOR</button>
+        </div>
+        <div class="palette-label">Wood Materials</div> <div class="palette" id="pal-walls"></div>
+        <div class="palette-label">Stone & Brick</div> <div class="palette" id="pal-floors"></div>
+        <div class="palette-label">Nature & Special</div> <div class="palette" id="pal-special"></div>
+    </div>
+    <button class="btn-tool" style="width:100%; margin-top:10px; background:#e74c3c; color:white; border:none;" onclick="location.reload()">RESET CANVAS</button>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+<script>
+    // --- All your logic remains the same ---
+    let mode = 'view', type = 'wall', isDown = false, isHeightMode = false, selMaterial = null;
+    let startPos = null, endPos = null, ghost = null, lockedEndPos = null, initialMouseY = 0;
+    
+    const scene = new THREE.Scene(); scene.background = new THREE.Color(0x222222);
+    const camera = new THREE.PerspectiveCamera(45, window.innerWidth/window.innerHeight, 0.1, 1000);
+    camera.position.set(40, 40, 40);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+    const controls = new THREE.OrbitControls(camera, renderer.domElement);
+    scene.add(new THREE.AmbientLight(0xffffff, 1.5));
+    scene.add(new THREE.GridHelper(100, 100, 0x444444, 0x333333));
+    const plane = new THREE.Mesh(new THREE.PlaneGeometry(100, 100), new THREE.MeshBasicMaterial({visible: false}));
+    plane.rotation.x = -Math.PI/2; scene.add(plane);
+
+    const loader = new THREE.TextureLoader();
+    const texturesData = [
+        { cat: 'walls', file: 'wood_oak.jpg' }, { cat: 'walls', file: 'wood_shutter.jpg' },
+        { cat: 'floors', file: 'brick_mixed.jpg' }, { cat: 'floors', file: 'brick_sandstone.jpg' },
+        { cat: 'floors', file: 'brick_wall.jpg' }, { cat: 'floors', file: 'bricks_stone.jpg' },
+        { cat: 'floors', file: 'floor_laminate.jpg' }, { cat: 'floors', file: 'floor_mosaic.jpg' },
+        { cat: 'floors', file: 'floor_tiles.jpg' }, { cat: 'floors', file: 'floor_wood.jpg' },
+        { cat: 'special', file: 'concrete_pavement.jpg' }, { cat: 'special', file: 'plate_metal.jpg' },
+        { cat: 'special', file: 'terrain_grass.jpg' }, { cat: 'special', file: 'terrain_rocky.jpg' }
+    ];
+
+    const materialsMap = texturesData.map(t => {
+        const tex = loader.load(t.file);
+        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+        return { ...t, mat: new THREE.MeshStandardMaterial({ map: tex }) };
+    });
+
+    selMaterial = materialsMap[0].mat;
+    const objects = [], voxelMap = new Map();
+
+    materialsMap.forEach((m, idx) => {
+        const d = document.createElement('div');
+        d.className = 'mat' + (idx === 0 ? ' active' : '');
+        d.style.backgroundImage = `url('${m.file}')`;
+        d.onclick = () => { selMaterial = m.mat; document.querySelectorAll('.mat').forEach(el => el.classList.remove('active')); d.classList.add('active'); };
+        document.getElementById('pal-' + m.cat).appendChild(d);
+    });
+
+    function setM(m) { mode = m; document.getElementById('vBtn').className='btn-main btn-view'+(m=='view'?' active':''); document.getElementById('bBtn').className='btn-main'+(m=='build'?' active':''); document.getElementById('tools').style.display=(m=='build'?'block':'none'); controls.enabled=(m=='view'); }
+    function setT(t) { type = t; document.querySelectorAll('.btn-tool').forEach(b => b.classList.remove('active')); const id = {wall:'tWall',floor:'tFloor',eraseWall:'eWall',eraseFloor:'eFloor'}[t]; document.getElementById(id).classList.add('active'); }
+    
+    function getHit(e) {
+        const mouse = new THREE.Vector2((e.clientX/window.innerWidth)*2-1, -(e.clientY/window.innerHeight)*2+1);
+        const ray = new THREE.Raycaster(); ray.setFromCamera(mouse, camera);
+        const hits = ray.intersectObjects([plane, ...objects]);
+        if (hits.length > 0) {
+            let p = hits[0].point.clone().add(hits[0].face.normal.clone().multiplyScalar(0.1));
+            return new THREE.Vector3(Math.floor(p.x)+0.5, Math.floor(p.y)+0.5, Math.floor(p.z)+0.5);
+        } return null;
+    }
+
+    window.onmousedown = (e) => { 
+        if (mode === 'build') {
+            if (e.button === 0) { 
+                isDown = true; startPos = getHit(e); isHeightMode = false; lockedEndPos = null;
+            } else if (e.button === 2 && isDown) { 
+                isHeightMode = true; 
+                lockedEndPos = endPos.clone();
+                initialMouseY = e.clientY;
+            }
+        }
+    };
+
+    window.onmousemove = (e) => {
+        if (!isDown || !startPos) return;
+        
+        if (isHeightMode && lockedEndPos) {
+            let diff = (initialMouseY - e.clientY) * 0.2;
+            let h = Math.max(1, Math.round(diff));
+            endPos = new THREE.Vector3(lockedEndPos.x, lockedEndPos.y + h - 1, lockedEndPos.z);
+        } else {
+            let p = getHit(e); if (!p) return;
+            endPos = p.clone();
+            if (type === 'floor' || type === 'eraseFloor') {
+                endPos.y = startPos.y;
+            } else {
+                if (Math.abs(endPos.x - startPos.x) > Math.abs(endPos.z - startPos.z)) endPos.z = startPos.z;
+                else endPos.x = startPos.x;
+                endPos.y = startPos.y;
+            }
+        }
+        updateGhost(startPos, endPos);
+    };
+
+    window.onmouseup = (e) => {
+        if (e.button === 0 && isDown && ghost) {
+            const b3 = new THREE.Box3().setFromObject(ghost);
+            if (type.startsWith('erase')) {
+                objects.slice().forEach(obj => { if (b3.containsPoint(obj.position)) { scene.remove(obj); voxelMap.delete(`${obj.position.x},${obj.position.y},${obj.position.z}`); objects.splice(objects.indexOf(obj), 1); }});
+            } else {
+                for (let x=Math.floor(b3.min.x); x<Math.ceil(b3.max.x); x++)
+                for (let y=Math.floor(b3.min.y); y<Math.ceil(b3.max.y); y++)
+                for (let z=Math.floor(b3.min.z); z<Math.ceil(b3.max.z); z++) {
+                    let k=`${x+0.5},${y+0.5},${z+0.5}`;
+                    if (y>=0 && !voxelMap.has(k)) {
+                        const b = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), selMaterial);
+                        b.position.set(x+0.5, y+0.5, z+0.5); scene.add(b); voxelMap.set(k, b); objects.push(b);
+                    }
+                }
+            }
+            isDown = false; isHeightMode = false; scene.remove(ghost); ghost = null;
+        }
+    };
+
+    function updateGhost(s, e) {
+        if (ghost) scene.remove(ghost);
+        const sz = { x: Math.abs(e.x-s.x)+1, y: Math.abs(e.y-s.y)+1, z: Math.abs(e.z-s.z)+1 };
+        ghost = new THREE.Mesh(new THREE.BoxGeometry(sz.x, sz.y, sz.z), new THREE.MeshBasicMaterial({ color: type.startsWith('erase')?0xff0000:0x00ff00, wireframe: true, transparent: true, opacity: 0.5 }));
+        ghost.position.set((s.x+e.x)/2, (s.y+e.y)/2, (s.z+e.z)/2); scene.add(ghost);
+    }
+    function animate() { requestAnimationFrame(animate); controls.update(); renderer.render(scene, camera); }
+    animate();
+</script>
+</body>
+</html>
